@@ -12,7 +12,7 @@
  *   node scripts/crawl-search.js "clone wars" ebay,vinted # specific platforms only
  */
 
-import { log, LogLevel } from 'crawlee';
+import log, { LogLevel } from '@apify/log';
 import { createScraper, getScraperNames } from '../scrapers/index.js';
 import browserManager from '../scrapers/BrowserManager.js';
 

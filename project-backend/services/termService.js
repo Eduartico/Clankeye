@@ -13,7 +13,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(__dirname, '..', 'data');
+// CLANKEYE_DATA_DIR lets the desktop app keep data in the user profile instead of the install folder.
+const DATA_DIR = process.env.CLANKEYE_DATA_DIR || path.join(__dirname, '..', 'data');
 
 const WISHLIST_FILE = path.join(DATA_DIR, 'wishlist.json');
 const FILTER_FILE = path.join(DATA_DIR, 'filter.json');

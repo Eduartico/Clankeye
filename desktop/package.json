@@ -1,0 +1,15 @@
+{
+  "name": "clankeye-desktop",
+  "productName": "Clankeye",
+  "version": "2.0.0",
+  "description": "Clankeye as a standalone Windows app (Electron shell around project-backend + project-ui)",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.0",
+    "electron": "^44.9.1"
+  }
+}

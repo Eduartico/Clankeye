@@ -16,7 +16,7 @@ import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-const DUMPS_DIR = join(__dirname, '..', 'data', 'dumps');
+const DUMPS_DIR = join(process.env.CLANKEYE_DATA_DIR || join(__dirname, '..', 'data'), 'dumps');
 
 // How many platform scrapers run concurrently.
 // Now safe at 8 because all scrapers share ONE Chromium browser via BrowserManager

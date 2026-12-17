@@ -69,7 +69,7 @@ class OlxBrScraper extends BaseScraper {
     // ── Strategy 2: Wait for and try DOM selectors ──
     try {
       await page.waitForSelector(
-        '[data-ds-component="DS-NewAdCard-horizontal"], [data-ds-component="DS-NewAdCard"], #ad-list, a[data-lurker-detail], section li a, [class*="adCard"], [class*="listing"], [data-cy="l-card"], article',
+        'section.olx-adcard, [data-ds-component="DS-NewAdCard-horizontal"], [data-ds-component="DS-NewAdCard"], #ad-list, a[data-lurker-detail], section li a, [class*="adCard"], [class*="listing"], [data-cy="l-card"], article',
         { timeout: 15000 }
       );
       this.log('✅ Found listing container');
@@ -100,8 +100,13 @@ class OlxBrScraper extends BaseScraper {
         return '';
       }
 
-      // Try selectors from most specific to most generic
-      let cards = document.querySelectorAll('[data-ds-component="DS-NewAdCard-horizontal"]');
+      // "Ops! Nenhum anúncio foi encontrado" = no (more) results, e.g. load-more past the last page. The generic
+      // selectors below would then collect unrelated ads from elsewhere on the page and never let it finish.
+      if (/Nenhum anúncio foi encontrado/i.test(document.body.innerText)) return results;
+
+      // Try selectors from most specific to most generic (section.olx-adcard = layout checked 2026-10-20)
+      let cards = document.querySelectorAll('section.olx-adcard');
+      if (cards.length === 0) cards = document.querySelectorAll('[data-ds-component="DS-NewAdCard-horizontal"]');
       if (cards.length === 0) cards = document.querySelectorAll('[data-ds-component="DS-NewAdCard"]');
       if (cards.length === 0) cards = document.querySelectorAll('[data-cy="l-card"]');
       if (cards.length === 0) cards = document.querySelectorAll('a[data-lurker-detail]');
@@ -134,7 +139,9 @@ class OlxBrScraper extends BaseScraper {
           if (!href || SKIP_HREF.test(href)) return;
 
           const titleEl = card.querySelector('h2, h3, h4, h5, h6, [data-ds-component="DS-Text"]');
-          let title = titleEl?.innerText?.trim() || '';
+          // textContent, not innerText: OLX leaves off-screen cards unrendered, and innerText is empty for them
+          const text = (el) => el?.textContent?.replace(/\s+/g, ' ').trim() || '';
+          let title = text(titleEl);
           if (!title && card.tagName === 'A') {
             title = card.innerText?.split('\n')[0]?.trim() || '';
           }
@@ -145,9 +152,9 @@ class OlxBrScraper extends BaseScraper {
             'span[aria-label*="preço"], span[aria-label*="R\\$"], ' +
             '.price, [class*="price"], [class*="Price"]'
           );
-          let price = priceEl?.innerText?.trim() || '';
+          let price = text(priceEl);
           if (!price) {
-            const priceMatch = (card.innerText || '').match(/R\$\s*[\d.]+(?:,\d{2})?/);
+            const priceMatch = (card.textContent || '').match(/R\$\s*[\d.]+(?:,\d{2})?/);
             if (priceMatch) price = priceMatch[0];
           }
 
@@ -156,12 +163,12 @@ class OlxBrScraper extends BaseScraper {
           const locationEl = card.querySelector(
             'span[aria-label*="local"], .location, [class*="location"], [class*="Location"]'
           );
-          const location = locationEl?.innerText?.trim() || '';
+          const location = text(locationEl);
 
           const dateEl = card.querySelector(
             '[class*="date"], [class*="Date"], [class*="time"], [class*="Time"], span[aria-label*="data"]'
           );
-          let date = dateEl?.innerText?.trim() || '';
+          let date = text(dateEl);
           if (!date && location) {
             const dateMatch = location.match(/(Hoje|Ontem|há\s+\d+\s+\w+|\d{1,2}\s+\w{3}\.?(?:\s+\d{2}:\d{2})?)/i);
             if (dateMatch) date = dateMatch[1];

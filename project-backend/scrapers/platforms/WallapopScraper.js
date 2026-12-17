@@ -85,10 +85,30 @@ class WallapopScraper extends BaseScraper {
       });
     }
 
+    // Current layout (checked 2026-10-26): one <article class="...RetrievalItemCard..."> per listing with two links
+    // to the item (photo + title), an <h3> title and a "currentPrice" span. Descriptions are not on the cards.
+    const cardItems = await page.evaluate(() => [...document.querySelectorAll('article[class*="RetrievalItemCard"]')].map(card => {
+      const link = card.querySelector('a[href*="/item/"]');
+      const img = card.querySelector('img');
+      return {
+        title: card.querySelector('h3')?.textContent?.trim() || img?.alt?.trim() || '',
+        price: card.querySelector('[class*="currentPrice"]')?.textContent?.trim() || '',
+        url: link?.href || '',
+        image: img?.src || '',
+        description: '',
+        source: 'wallapop',
+      };
+    }).filter((item, i, all) => item.url && item.title && all.findIndex(o => o.url === item.url) === i)); // promoted listings repeat
+
+    if (cardItems.length > 0) {
+      await this.addItemDetails(page, cardItems);
+      return cardItems;
+    }
+
     const items = await page.evaluate(() => {
       const results = [];
-      
-      // Wallapop uses web components, try multiple approaches
+
+      // Older layouts: web components, try multiple approaches
       let cards = document.querySelectorAll('tsl-public-item-card');
       if (cards.length === 0) cards = document.querySelectorAll('.ItemCardList__item');
       if (cards.length === 0) cards = document.querySelectorAll('a[href*="/item/"]');
@@ -117,6 +137,41 @@ class WallapopScraper extends BaseScraper {
     });
 
     return items;
+  }
+
+  /**
+   * Fill in description, city and date from each listing's own page (its __NEXT_DATA__ props.pageProps.item).
+   * Plain same-origin fetches from the search page, 6 at a time (~0.3 s each), so filters can match descriptions.
+   */
+  async addItemDetails(page, items) {
+    const details = await page.evaluate(async (urls) => {
+      const out = {};
+      const one = async (url) => {
+        try {
+          const html = await (await fetch(url)).text();
+          const m = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
+          const item = m && JSON.parse(m[1]).props?.pageProps?.item;
+          if (!item) return;
+          out[url] = {
+            description: item.description?.translated || item.description?.original || '',
+            location: item.location?.city || '',
+            date: item.modifiedDate ? new Date(item.modifiedDate).toISOString() : '',
+          };
+        } catch { /* keep the card data */ }
+      };
+      const queue = [...urls];
+      await Promise.all(Array.from({ length: 6 }, async () => { while (queue.length) await one(queue.shift()); }));
+      return out;
+    }, items.map(i => i.url));
+
+    let filled = 0;
+    for (const item of items) {
+      const d = details[item.url];
+      if (!d) continue;
+      Object.assign(item, { description: d.description, location: d.location, createdTime: d.date, date: d.date });
+      filled++;
+    }
+    this.log(`📝 Details (description, city, date) for ${filled}/${items.length} listings`);
   }
 }
 

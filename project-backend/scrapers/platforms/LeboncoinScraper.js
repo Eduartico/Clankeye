@@ -3,7 +3,16 @@ import axios from 'axios';
 import { randomUUID } from 'crypto';
 
 /**
- * Leboncoin scraper — uses Brave Search as a proxy to bypass Datadome anti-bot.
+ * Leboncoin scraper.
+ *
+ * Primary (since 2026-10-20): load the search page in the off-screen Edge window (needsRealBrowser)
+ * and read the ads from the page's __NEXT_DATA__ JSON (title, price, URL, photos, city, date).
+ * DataDome still blocks every headless browser, but serves a normal browser window.
+ *
+ * Fallback, when the page yields nothing: the older Brave Search route described below
+ * (Brave often answers 429 to these requests now).
+ *
+ * --- Brave Search fallback ---
  *
  * LeBonCoin deploys aggressive Datadome captcha protection that blocks:
  *   - All headless browsers (Chromium, Firefox, WebKit)
@@ -33,6 +42,7 @@ const DELAY_BETWEEN_REQUESTS_MS = 1200;
 class LeboncoinScraper extends BaseScraper {
   constructor(config = {}) {
     super('leboncoin', config);
+    this.needsRealBrowser = true;
   }
 
   /**
@@ -45,12 +55,17 @@ class LeboncoinScraper extends BaseScraper {
   }
 
   /**
-   * Main search — overrides BaseScraper.search() entirely.
-   * Uses Brave Search HTTP requests instead of Crawlee/Playwright.
+   * Main search — the search page in the shared Edge window first, Brave Search if that yields nothing.
    */
   async search(searchTerm, page = 1) {
+    this.pageBlocked = true; // cleared by extractItems() once it reads the page's search data
+    const fromPage = await super.search(searchTerm, page);
+    // An empty but readable page means no (more) results: falling back to Brave then would keep
+    // "load more" going with unrelated pages.
+    if (fromPage.length > 0 || !this.pageBlocked) return fromPage;
+
     this.results = [];
-    this.log(`🚀 Starting Brave Search for "${searchTerm}" (page ${page})`);
+    this.log(`🚀 Page gave no ads — falling back to Brave Search for "${searchTerm}" (page ${page})`);
 
     try {
       this.results = await this._searchViaBrave(searchTerm, page);
@@ -66,6 +81,37 @@ class LeboncoinScraper extends BaseScraper {
       if (this.results.length > 3) this.log(`   ... and ${this.results.length - 3} more`);
     }
     return this.results;
+  }
+
+  /**
+   * Read the ads Next.js embeds in the search page.
+   */
+  async extractItems(page) {
+    const ads = await page.evaluate(() => {
+      try {
+        return JSON.parse(document.getElementById('__NEXT_DATA__').textContent).props.pageProps.searchData.ads || [];
+      } catch {
+        return null;
+      }
+    });
+    if (!ads) {
+      this.log(`⚠️ No __NEXT_DATA__ search data (title: "${await page.title()}") — blocked or layout changed`, 'warn');
+      return [];
+    }
+    this.pageBlocked = false;
+
+    return ads.filter(ad => ad.subject && ad.url).map(ad => ({
+      title: ad.subject,
+      price: ad.price_cents ? `${ad.price_cents / 100} EUR` : (ad.price?.[0] != null ? `${ad.price[0]} EUR` : ''),
+      url: ad.url,
+      image: ad.images?.urls?.[0] || ad.images?.small_url || ad.images?.thumb_url || '',
+      location: [ad.location?.city, ad.location?.zipcode].filter(Boolean).join(' '),
+      createdTime: ad.first_publication_date ? ad.first_publication_date.replace(' ', 'T') : '',
+      source: 'leboncoin',
+      externalId: String(ad.list_id || randomUUID()),
+      description: (ad.body || '').slice(0, 300),
+      category: ad.category_name || '',
+    }));
   }
 
   /**

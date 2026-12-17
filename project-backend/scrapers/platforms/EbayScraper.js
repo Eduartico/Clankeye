@@ -8,13 +8,30 @@ class EbayScraper extends BaseScraper {
   constructor(config = {}) {
     super('ebay', config);
     this.domain = config.domain || 'https://www.ebay.com';
+    this.needsRealBrowser = true; // eBay answers headless browsers with 403 "Error Page"
   }
 
   buildSearchUrl(searchTerm, page = 1) {
-    // _sop=10 sorts by "Newly listed" (most recent first)
-    let url = `${this.domain}/sch/i.html?_nkw=${encodeURIComponent(searchTerm)}&_sacat=0&_from=R40&_sop=10`;
+    // _sop=10 sorts by "Newly listed" (most recent first);
+    // _blrs=spell_auto_correct keeps eBay from "correcting" names (it searched "plo koon" as "polo moon")
+    let url = `${this.domain}/sch/i.html?_nkw=${encodeURIComponent(this.expandQuery(searchTerm))}&_sacat=0&_from=R40&_sop=10&_blrs=spell_auto_correct`;
     if (page > 1) url += `&_pgn=${page}`;
     return url;
+  }
+
+  /**
+   * eBay only matches whole words: listings say "Plo Koon's Jedi Starfighter", so "plo koon starfighter" found
+   * 4 balloons. Search each word with its possessive through eBay's (a,b) OR syntax:
+   * "plo koon starfighter" -> "(plo,plo's) (koon,koon's) (starfighter,starfighter's)" (348 real listings).
+   * No plurals: "clones" pulled Attack of the Clones listings into "clone wars".
+   * Queries that already use eBay syntax (quotes, parentheses, commas, -exclusions, *) are left as typed.
+   */
+  expandQuery(searchTerm) {
+    const term = searchTerm.trim();
+    if (/["(),*]|(^|\s)-/.test(term)) return term;
+    return term.split(/\s+/).map(word =>
+      (word.length < 3 || /^\d+$/.test(word) || /'s$/i.test(word)) ? word : `(${word},${word}'s)`
+    ).join(' ');
   }
 
   async extractItems(page, searchTerm) {
@@ -26,6 +43,17 @@ class EbayScraper extends BaseScraper {
       this.log('✅ Found eBay results container');
     } catch (e) {
       this.log('⚠️ Could not find eBay results container, proceeding anyway...', 'warn');
+    }
+
+    // Past the last page eBay serves the last page again (with a single page there is no pagination at all),
+    // so "load more" would repeat items forever. Only accept page N when the pagination says we are on page N.
+    if (this.currentPage > 1) {
+      const shownPage = await page.evaluate(() =>
+        document.querySelector('nav.pagination [aria-current="page"]')?.innerText?.trim() || '1');
+      if (Number(shownPage) !== this.currentPage) {
+        this.log(`📭 Asked for page ${this.currentPage}, eBay shows page ${shownPage} — no more results`);
+        return [];
+      }
     }
 
     const containers = await page.evaluate(() => {
@@ -67,11 +95,18 @@ class EbayScraper extends BaseScraper {
       if (cards.length === 0) cards = document.querySelectorAll('li[data-viewport].s-card');
       if (cards.length === 0) cards = document.querySelectorAll('.s-item');
 
+      // Everything after the "Results matching fewer words" / "Including results for …" divider is eBay padding
+      // (fighter-jet balloons for "plo koon starfighter"), not matches.
+      const divider = document.querySelector('.srp-river-answer--REWRITE_START');
+      if (divider) cards = [...cards].filter(card => card.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING);
+
       cards.forEach(card => {
         try {
           // New eBay layout uses s-card
           const link = card.querySelector('a.s-card__link') || card.querySelector('a[href*="/itm/"]') || card.querySelector('a');
-          const titleEl = card.querySelector('.s-card__title span[role="heading"]') 
+          // .s-card__title holds a "New listing" badge, the title (.su-styled-text) and a hidden "Opens in a new window"
+          const titleEl = card.querySelector('.s-card__title .su-styled-text')
+            || card.querySelector('.s-card__title span[role="heading"]')
             || card.querySelector('.s-card__title') 
             || card.querySelector('.s-item__title span');
           let title = titleEl?.innerText?.trim() || '';

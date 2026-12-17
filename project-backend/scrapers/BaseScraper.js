@@ -1,4 +1,4 @@
-import { log } from 'crawlee';
+import log from '@apify/log'; // the same logger crawlee re-exports; importing all of crawlee for it cost ~1 min on a cold start
 import browserManager from './BrowserManager.js';
 
 /**
@@ -237,6 +237,7 @@ class BaseScraper {
    */
   async search(searchTerm, page = 1) {
     this.results = [];
+    this.currentPage = page; // lets extractItems() spot a site that serves its last page again past the end
     const url = this.buildSearchUrl(searchTerm, page);
     this.log(`🚀 Starting search for "${searchTerm}" (page ${page})`);
     this.log(`🌐 URL: ${url}`);
@@ -254,7 +255,7 @@ class BaseScraper {
 
     const work = async () => {
       // Get an isolated context from the shared browser
-      context = await browserManager.newContext({ headless: this.config.headless });
+      context = await browserManager.newContext({ headless: this.config.headless, realBrowser: this.needsRealBrowser });
       const browserPage = await context.newPage();
 
       // Block fonts/video to speed up load (keep images for data extraction)

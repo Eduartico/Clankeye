@@ -8,6 +8,7 @@ import BaseScraper from '../BaseScraper.js';
 class TodocoleccionScraper extends BaseScraper {
   constructor(config = {}) {
     super('todocoleccion', config);
+    this.needsRealBrowser = true; // Cloudflare challenges headless browsers
   }
 
   buildSearchUrl(searchTerm, page = 1) {
@@ -39,7 +40,7 @@ class TodocoleccionScraper extends BaseScraper {
 
     // Wait for the search results to load
     try {
-      await page.waitForSelector('.lote, .product-card, .search-results, #results, [class*="lote"], a[href*="todocoleccion.net/"]', { timeout: 15000 });
+      await page.waitForSelector('#buscador-lote-items-container .card-lote, .lote, .product-card, .search-results, #results, [class*="lote"], a[href*="todocoleccion.net/"]', { timeout: 15000 });
       this.log('✅ Found Todo Coleccion results container');
     } catch (e) {
       this.log('⚠️ Could not find Todo Coleccion results, proceeding anyway...', 'warn');
@@ -111,7 +112,40 @@ class TodocoleccionScraper extends BaseScraper {
         return '';
       }
 
-      // Try multiple selectors - todocoleccion uses .lote for items
+      // Current layout (checked 2026-10-20): one .card-lote per lot; its title link carries title, URL and image.
+      // 30 lots per page (P=2, P=3, ...). Past the last page the site answers 404 with the container still
+      // there but empty: return nothing then, so load-more marks Todocoleccion exhausted instead of the
+      // legacy selectors below picking up page furniture.
+      const lotCards = document.querySelectorAll('#buscador-lote-items-container .card-lote');
+      const container = document.querySelector('#buscador-lote-items-container');
+      // With no real match the site says "Sin resultados para …" and fills the same grid with "N sugerencias"
+      // (unrelated similar lots) on every page number, so they would also never let load-more finish.
+      const bodyText = document.body.innerText;
+      if (container && (/Sin resultados para/i.test(bodyText) || /\b\d+\s+sugerencias\b/i.test(bodyText)
+          || container.classList.contains('ga-track-vec-tit-text'))) {
+        return { suggestionsOnly: true };
+      }
+      if (container) {
+        lotCards.forEach(card => {
+          const link = card.querySelector('a.js-lot-titles') || card.querySelector('a[href*="~x"]');
+          if (!link) return;
+          const texts = [...card.querySelectorAll('span, div')].filter(e => e.children.length === 0).map(e => e.textContent.trim());
+          const timeRemaining = texts.find(t => /^\d+[dhm](\s+\d+[hms])?$/i.test(t)) || '';
+          results.push({
+            title: (link.getAttribute('title') || link.innerText).trim(),
+            price: card.querySelector('.card-price')?.innerText.trim() || '',
+            url: link.href,
+            image: link.dataset.imageUrl || extractImage(card),
+            currentBid: texts.find(t => /^\d+\s+pujas?$/i.test(t)) || '',
+            timeRemaining,
+            date: timeRemaining,
+            source: 'todocoleccion',
+          });
+        });
+        return results;
+      }
+
+      // Older layouts - todocoleccion used .lote for items
       let cards = document.querySelectorAll('.lote');
       if (cards.length === 0) cards = document.querySelectorAll('[class*="lote"]');
       if (cards.length === 0) cards = document.querySelectorAll('.product-card');
@@ -175,6 +209,11 @@ class TodocoleccionScraper extends BaseScraper {
 
       return results;
     });
+
+    if (items.suggestionsOnly) {
+      this.log('📭 No real matches — Todocoleccion only shows suggestions, skipping them');
+      return [];
+    }
 
     // Deduplicate by URL (todocoleccion sometimes renders same item multiple times)
     const seen = new Set();
